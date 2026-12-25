@@ -1,0 +1,5 @@
+.env
+.kaggle_submit_timer_bot_state.json
+kaggle-config/
+__pycache__/
+*.pyc

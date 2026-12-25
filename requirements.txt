@@ -1,0 +1,4 @@
+# kaggle 1.8.x currently has an undeclared six dependency and can exit during import without credentials.
+kaggle>=1.7.4,<1.8
+tzdata>=2024.1
+python-dotenv>=1.0,<2
