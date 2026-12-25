@@ -94,15 +94,17 @@ def submission_from_api(row: object) -> Submission:
 
 def load_state(path: Path) -> dict:
     if not path.exists():
-        return {"scopes": {}}
+        return {"scopes": {}, "competitions": {}}
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
         backup = path.with_suffix(path.suffix + ".broken")
         path.replace(backup)
-        return {"scopes": {}}
+        return {"scopes": {}, "competitions": {}}
     if not isinstance(state.get("scopes"), dict):
         state["scopes"] = {}
+    if not isinstance(state.get("competitions"), dict):
+        state["competitions"] = {}
     return state
 
 
@@ -223,22 +225,15 @@ def monitor_scope_state(state: dict, competition: str, args: argparse.Namespace)
     scope_json = json.dumps(scope, ensure_ascii=False, sort_keys=True)
     scope_id = hashlib.sha256(scope_json.encode("utf-8")).hexdigest()
     scopes = state.setdefault("scopes", {})
-    scope_state = scopes.setdefault(scope_id, {"scope": scope, "submissions": {}})
-    if not isinstance(scope_state.get("submissions"), dict):
-        scope_state["submissions"] = {}
-    return scope_state
+    return scopes.setdefault(scope_id, {"scope": scope})
 
 
-def find_tracked_entry_in_other_scope(state: dict, current_scope_state: dict, competition: str, key: str) -> dict | None:
-    for other_scope_state in state.get("scopes", {}).values():
-        if other_scope_state is current_scope_state:
-            continue
-        if other_scope_state.get("scope", {}).get("competition") != competition:
-            continue
-        entry = other_scope_state.get("submissions", {}).get(key)
-        if isinstance(entry, dict):
-            return entry
-    return None
+def competition_state(state: dict, competition: str) -> dict:
+    competitions = state.setdefault("competitions", {})
+    comp_state = competitions.setdefault(competition, {"submissions": {}})
+    if not isinstance(comp_state.get("submissions"), dict):
+        comp_state["submissions"] = {}
+    return comp_state
 
 
 def process_submissions(
@@ -250,22 +245,17 @@ def process_submissions(
     notifier: Callable[[str], None],
 ) -> tuple[int, list[str]]:
     scope_state = monitor_scope_state(state, competition, args)
-    tracked = scope_state["submissions"]
-    initializing = not scope_state.get("initialized", bool(tracked))
+    tracked = competition_state(state, competition)["submissions"]
+    initializing = not scope_state.get("initialized", False)
     sent = 0
     errors = []
     for submission in submissions:
         if not matches_filters(submission, args):
             continue
         key = submission_key(submission)
-        entry = tracked.get(key)
-        is_new = entry is None
-        if entry is None:
-            previous_entry = find_tracked_entry_in_other_scope(state, scope_state, competition, key)
-            entry = dict(previous_entry) if previous_entry is not None else {}
-            tracked[key] = entry
-            is_new = previous_entry is None
+        entry = tracked.setdefault(key, {})
         first_seen = parse_datetime(entry.get("first_seen")) or now
+        is_new = not entry
         entry.update({
             "first_seen": isoformat(first_seen),
             "last_seen": isoformat(now),

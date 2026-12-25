@@ -34,11 +34,8 @@ def make_submission(**overrides):
     return monitor.Submission(**values)
 
 
-def tracked_entries(state):
-    scopes = state.get("scopes", {})
-    if len(scopes) != 1:
-        raise AssertionError(f"expected exactly one monitor scope, got {len(scopes)}")
-    return next(iter(scopes.values()))["submissions"]
+def tracked_entries(state, competition="comp"):
+    return state["competitions"][competition]["submissions"]
 
 
 class MonitorTests(unittest.TestCase):
@@ -185,6 +182,30 @@ class MonitorTests(unittest.TestCase):
         )
 
         self.assertEqual(sent, 1)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(messages), 1)
+
+    def test_filter_roundtrip_does_not_duplicate_notification(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        state = {"scopes": {}, "competitions": {}}
+        messages = []
+        narrow_args = make_args(description_contains="test")
+        broad_args = make_args()
+
+        monitor.process_submissions("comp", [make_submission(status="PENDING")], state, narrow_args, first_poll, messages.append)
+        complete = make_submission(status="COMPLETE", public_score="0.569")
+        sent, errors = monitor.process_submissions(
+            "comp", [complete], state, broad_args, first_poll + timedelta(minutes=5), messages.append
+        )
+        self.assertEqual(sent, 1)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(messages), 1)
+
+        sent, errors = monitor.process_submissions(
+            "comp", [complete], state, narrow_args, first_poll + timedelta(minutes=10), messages.append
+        )
+
+        self.assertEqual(sent, 0)
         self.assertEqual(errors, [])
         self.assertEqual(len(messages), 1)
 
