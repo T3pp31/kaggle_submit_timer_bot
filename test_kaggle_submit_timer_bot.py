@@ -112,6 +112,39 @@ class MonitorTests(unittest.TestCase):
         self.assertIn("**Submission error**", messages[0])
         self.assertIn("error: failed", messages[0])
 
+    def test_submission_completed_between_polls_is_notified(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        second_poll = first_poll + timedelta(minutes=5)
+        state = {"submissions": {}}
+        messages = []
+        args = make_args()
+
+        monitor.process_submissions("comp", [], state, args, first_poll, messages.append)
+        complete = make_submission(status="COMPLETE", public_score="0.569")
+        sent = monitor.process_submissions("comp", [complete], state, args, second_poll, messages.append)
+
+        self.assertEqual(sent, 1)
+        self.assertEqual(len(messages), 1)
+
+    def test_skipped_existing_can_be_notified_with_notify_existing_later(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        state = {"submissions": {}}
+        messages = []
+        complete = make_submission(status="COMPLETE", public_score="0.569")
+
+        monitor.process_submissions("comp", [complete], state, make_args(), first_poll, messages.append)
+        self.assertEqual(messages, [])
+        self.assertTrue(state["submissions"]["59868045"]["skipped_existing"])
+
+        monitor.process_submissions("comp", [complete], state, make_args(), first_poll + timedelta(minutes=5), messages.append)
+        self.assertEqual(messages, [])
+
+        sent = monitor.process_submissions(
+            "comp", [complete], state, make_args(notify_existing=True), first_poll + timedelta(minutes=10), messages.append
+        )
+        self.assertEqual(sent, 1)
+        self.assertEqual(len(messages), 1)
+
     def test_http_webhook_url_is_rejected(self):
         with self.assertRaises(ValueError):
             monitor.post_discord_webhook("http://discord.com/api/webhooks/test", "content")

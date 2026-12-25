@@ -221,6 +221,7 @@ def process_submissions(
     notifier: Callable[[str], None],
 ) -> int:
     tracked = state.setdefault("submissions", {})
+    initializing = not state.get("initialized", bool(tracked))
     sent = 0
     for submission in submissions:
         if not matches_filters(submission, args):
@@ -244,8 +245,10 @@ def process_submissions(
 
         if entry.get("notified"):
             continue
-        if is_new and not args.notify_existing:
-            entry["notified"] = True
+        if entry.get("skipped_existing") and not args.notify_existing:
+            continue
+        if initializing and is_new and not args.notify_existing:
+            entry["skipped_existing"] = True
             entry["completion_detected_at"] = isoformat(now)
             continue
 
@@ -253,8 +256,10 @@ def process_submissions(
         elapsed = (now - started_at).total_seconds()
         notifier(build_message(competition, submission, elapsed))
         entry["notified"] = True
+        entry.pop("skipped_existing", None)
         entry["completion_detected_at"] = isoformat(now)
         sent += 1
+    state["initialized"] = True
     return sent
 
 
