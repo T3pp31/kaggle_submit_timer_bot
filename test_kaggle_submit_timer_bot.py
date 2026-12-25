@@ -18,6 +18,7 @@ def make_args(**overrides):
         "description_contains": None,
         "notify_existing": False,
         "no_error_notifications": False,
+        "notify_started": True,
     }
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -127,6 +128,157 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(sent, 1)
         self.assertIn("**Submission error**", messages[0])
         self.assertIn("error: failed", messages[0])
+
+
+    def test_new_pending_submission_sends_started_notification(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        state = {"scopes": {}, "competitions": {}}
+        messages = []
+        args = make_args()
+
+        monitor.process_submissions("comp", [], state, args, first_poll, messages.append)
+        pending = make_submission(status="PENDING")
+        sent, errors = monitor.process_submissions("comp", [pending], state, args, first_poll + timedelta(minutes=5), messages.append)
+
+        self.assertEqual(sent, 1)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(messages), 1)
+        message = messages[0]
+        self.assertIn("**Submission started**", message)
+        self.assertIn("competition: `comp`", message)
+        self.assertIn("description: test submission", message)
+        self.assertIn("ref: `59868045`", message)
+        self.assertIn("status: `PENDING`", message)
+        self.assertIn("- JST: 2026-12-14 22:02:57 (JST)", message)
+        self.assertIn("- New York: 2026-12-14 08:02:57 (EST)", message)
+        self.assertIn("- London: 2026-12-14 13:02:57 (GMT)", message)
+        self.assertIn("https://www.kaggle.com/code/example", message)
+        self.assertNotIn("public score:", message)
+        self.assertNotIn("time from submission to completion detected:", message)
+
+    def test_started_notification_does_not_repeat_on_next_poll(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        state = {"scopes": {}, "competitions": {}}
+        messages = []
+        args = make_args()
+
+        monitor.process_submissions("comp", [], state, args, first_poll, messages.append)
+        pending = make_submission(status="PENDING")
+        monitor.process_submissions("comp", [pending], state, args, first_poll + timedelta(minutes=5), messages.append)
+        sent, errors = monitor.process_submissions("comp", [pending], state, args, first_poll + timedelta(minutes=10), messages.append)
+
+        self.assertEqual(sent, 0)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(messages), 1)
+
+    def test_initial_backlog_pending_submission_does_not_send_started_notification(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        state = {"scopes": {}, "competitions": {}}
+        messages = []
+        pending = make_submission(status="PENDING")
+
+        sent, errors = monitor.process_submissions("comp", [pending], state, make_args(), first_poll, messages.append)
+
+        self.assertEqual(sent, 0)
+        self.assertEqual(errors, [])
+        self.assertEqual(messages, [])
+
+    def test_first_detected_complete_submission_sends_only_completion_notification(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        state = {"scopes": {}, "competitions": {}}
+        messages = []
+        args = make_args()
+
+        monitor.process_submissions("comp", [], state, args, first_poll, messages.append)
+        complete = make_submission(status="COMPLETE", public_score="0.569")
+        sent, errors = monitor.process_submissions("comp", [complete], state, args, first_poll + timedelta(minutes=5), messages.append)
+
+        self.assertEqual(sent, 1)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(messages), 1)
+        self.assertIn("**Submission complete**", messages[0])
+        self.assertNotIn("**Submission started**", messages[0])
+
+    def test_first_detected_error_submission_sends_only_error_notification(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        state = {"scopes": {}, "competitions": {}}
+        messages = []
+        args = make_args()
+
+        monitor.process_submissions("comp", [], state, args, first_poll, messages.append)
+        failed = make_submission(status="ERROR", error_description="failed")
+        sent, errors = monitor.process_submissions("comp", [failed], state, args, first_poll + timedelta(minutes=5), messages.append)
+
+        self.assertEqual(sent, 1)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(messages), 1)
+        self.assertIn("**Submission error**", messages[0])
+        self.assertNotIn("**Submission started**", messages[0])
+
+    def test_failed_started_notification_retries_on_next_poll(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        state = {"scopes": {}, "competitions": {}}
+        messages = []
+        args = make_args()
+        pending = make_submission(status="PENDING")
+
+        monitor.process_submissions("comp", [], state, args, first_poll, messages.append)
+
+        def failing_notifier(content):
+            raise RuntimeError("rate limited")
+
+        sent, errors = monitor.process_submissions(
+            "comp", [pending], state, args, first_poll + timedelta(minutes=5), failing_notifier
+        )
+        self.assertEqual(sent, 0)
+        self.assertEqual(len(errors), 1)
+
+        sent, errors = monitor.process_submissions(
+            "comp", [pending], state, args, first_poll + timedelta(minutes=10), messages.append
+        )
+
+        self.assertEqual(sent, 1)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(messages), 1)
+        self.assertIn("**Submission started**", messages[0])
+
+    def test_notify_started_disabled_does_not_send_started_notification(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        state = {"scopes": {}, "competitions": {}}
+        messages = []
+        args = make_args(notify_started=False)
+        pending = make_submission(status="PENDING")
+
+        monitor.process_submissions("comp", [], state, args, first_poll, messages.append)
+        sent, errors = monitor.process_submissions("comp", [pending], state, args, first_poll + timedelta(minutes=5), messages.append)
+
+        self.assertEqual(sent, 0)
+        self.assertEqual(errors, [])
+        self.assertEqual(messages, [])
+
+    def test_legacy_state_entry_does_not_send_started_notification(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        state = {"scopes": {}, "competitions": {}}
+        messages = []
+        args = make_args()
+        monitor.process_submissions("comp", [], state, args, first_poll, messages.append)
+        tracked_entries(state)["59868045"] = {
+            "first_seen": monitor.isoformat(first_poll),
+            "last_seen": monitor.isoformat(first_poll),
+            "status": "PENDING",
+            "ref": "59868045",
+        }
+        pending = make_submission(status="PENDING")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "state.json"
+            monitor.save_state(path, state)
+            loaded_state = monitor.load_state(path)
+            sent, errors = monitor.process_submissions("comp", [pending], loaded_state, args, first_poll + timedelta(minutes=5), messages.append)
+
+        self.assertEqual(sent, 0)
+        self.assertEqual(errors, [])
+        self.assertEqual(messages, [])
 
     def test_submission_completed_between_polls_is_notified(self):
         first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
@@ -338,6 +490,7 @@ class MonitorTests(unittest.TestCase):
             "KAGGLE_DESCRIPTION": "exact description",
             "KAGGLE_DESCRIPTION_CONTAINS": "partial",
             "KAGGLE_NOTIFY_EXISTING": "true",
+            "KAGGLE_NOTIFY_STARTED": "false",
             "KAGGLE_NO_ERROR_NOTIFICATIONS": "false",
             "KAGGLE_ONCE": "yes",
             "KAGGLE_DRY_RUN": "1",
@@ -354,6 +507,7 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(args.description, "exact description")
         self.assertEqual(args.description_contains, "partial")
         self.assertTrue(args.notify_existing)
+        self.assertFalse(args.notify_started)
         self.assertFalse(args.no_error_notifications)
         self.assertTrue(args.once)
         self.assertTrue(args.dry_run)
@@ -372,6 +526,7 @@ class MonitorTests(unittest.TestCase):
             "KAGGLE_DRY_RUN": "true",
             "KAGGLE_ONCE": "true",
             "KAGGLE_NOTIFY_EXISTING": "true",
+            "KAGGLE_NOTIFY_STARTED": "true",
             "KAGGLE_NO_ERROR_NOTIFICATIONS": "true",
         }
         with patch.dict(os.environ, env, clear=True):
@@ -379,13 +534,22 @@ class MonitorTests(unittest.TestCase):
                 "--no-dry-run",
                 "--no-once",
                 "--no-notify-existing",
+                "--no-notify-started",
                 "--error-notifications",
             ])
 
         self.assertFalse(args.dry_run)
         self.assertFalse(args.once)
         self.assertFalse(args.notify_existing)
+        self.assertFalse(args.notify_started)
         self.assertFalse(args.no_error_notifications)
+
+
+    def test_notify_started_defaults_true_and_cli_can_enable_it(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertTrue(monitor.parse_args([]).notify_started)
+        with patch.dict(os.environ, {"KAGGLE_NOTIFY_STARTED": "false"}, clear=True):
+            self.assertTrue(monitor.parse_args(["--notify-started"]).notify_started)
 
     def test_invalid_boolean_env_value_is_rejected(self):
         with patch.dict(os.environ, {"KAGGLE_ONCE": "sometimes"}, clear=True):

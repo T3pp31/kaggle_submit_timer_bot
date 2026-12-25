@@ -205,12 +205,8 @@ def truncate(value: str, limit: int) -> str:
     return value[: limit - 1].rstrip() + "…"
 
 
-def build_message(competition: str, submission: Submission, elapsed_seconds: float) -> str:
-    status_label = "complete" if submission.status == "COMPLETE" else submission.status.lower()
-    lines = [
-        f"**Submission {status_label}**",
-        f"competition: `{competition}`",
-    ]
+def submission_detail_lines(competition: str, submission: Submission) -> list[str]:
+    lines = [f"competition: `{competition}`"]
     if submission.description:
         lines.append(f"description: {truncate(submission.description, 600)}")
     if submission.ref:
@@ -225,15 +221,10 @@ def build_message(competition: str, submission: Submission, elapsed_seconds: flo
             f"- New York: {format_in_zone(submitted_at, 'America/New_York')}",
             f"- London: {format_in_zone(submitted_at, 'Europe/London')}",
         ])
-    if submission.public_score:
-        lines.append(f"public score: {submission.public_score}")
-    if submission.private_score:
-        lines.append(f"private score: {submission.private_score}")
-    lines.append(f"time from submission to completion detected: {format_elapsed(elapsed_seconds)}")
-    if submission.error_description:
-        lines.append(f"error: {truncate(submission.error_description, 300)}")
-    lines.append(submission.url or f"{KAGGLE_BASE_URL}/competitions/{competition}/submissions")
+    return lines
 
+
+def fit_discord_message(lines: list[str], submission: Submission) -> str:
     message = "\n".join(lines)
     if len(message) <= MAX_DISCORD_CONTENT_LENGTH:
         return message
@@ -249,6 +240,32 @@ def build_message(competition: str, submission: Submission, elapsed_seconds: flo
     if len(compact_message) <= MAX_DISCORD_CONTENT_LENGTH:
         return compact_message
     return compact_message[: MAX_DISCORD_CONTENT_LENGTH - 1] + "…"
+
+
+def submission_url(competition: str, submission: Submission) -> str:
+    return submission.url or f"{KAGGLE_BASE_URL}/competitions/{competition}/submissions"
+
+
+def build_started_message(competition: str, submission: Submission) -> str:
+    lines = ["**Submission started**"]
+    lines.extend(submission_detail_lines(competition, submission))
+    lines.append(submission_url(competition, submission))
+    return fit_discord_message(lines, submission)
+
+
+def build_message(competition: str, submission: Submission, elapsed_seconds: float) -> str:
+    status_label = "complete" if submission.status == "COMPLETE" else submission.status.lower()
+    lines = [f"**Submission {status_label}**"]
+    lines.extend(submission_detail_lines(competition, submission))
+    if submission.public_score:
+        lines.append(f"public score: {submission.public_score}")
+    if submission.private_score:
+        lines.append(f"private score: {submission.private_score}")
+    lines.append(f"time from submission to completion detected: {format_elapsed(elapsed_seconds)}")
+    if submission.error_description:
+        lines.append(f"error: {truncate(submission.error_description, 300)}")
+    lines.append(submission_url(competition, submission))
+    return fit_discord_message(lines, submission)
 
 
 def post_discord_webhook(webhook_url: str, content: str, timeout: int = 20) -> None:
@@ -342,12 +359,26 @@ def process_submissions(
         terminal_now = score_ready or submission.status == "ERROR"
         if is_new:
             entry["terminal_on_first_seen"] = terminal_now
+            entry["started_eligible"] = (
+                args.notify_started
+                and not initializing
+                and submission.status not in {"COMPLETE", "ERROR"}
+            )
         entry.update({
             "first_seen": isoformat(first_seen),
             "last_seen": isoformat(now),
             "status": submission.status,
             "ref": submission.ref,
         })
+
+        if args.notify_started and entry.get("started_eligible") and not entry.get("started_notified"):
+            try:
+                notifier(build_started_message(competition, submission))
+            except Exception as exc:
+                errors.append(f"{key} started: {type(exc).__name__}: {exc}")
+            else:
+                entry["started_notified"] = True
+                sent += 1
 
         if not ready:
             continue
@@ -391,10 +422,10 @@ def env_text(name: str) -> str | None:
     return value if value else None
 
 
-def env_bool(name: str) -> bool:
+def env_bool(name: str, default: bool = False) -> bool:
     value = os.environ.get(name)
     if value is None or value == "":
-        return False
+        return default
     normalized = value.strip().lower()
     if normalized in {"1", "true", "yes", "on"}:
         return True
@@ -414,6 +445,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--description", default=env_text("KAGGLE_DESCRIPTION"), help="特定のdescription完全一致だけを監視")
     parser.add_argument("--description-contains", default=env_text("KAGGLE_DESCRIPTION_CONTAINS"), help="descriptionに含まれる文字列で監視対象を絞る")
     parser.add_argument("--notify-existing", action=argparse.BooleanOptionalAction, default=env_bool("KAGGLE_NOTIFY_EXISTING"), help="起動時点で既に完了済みの提出も通知する")
+    parser.add_argument("--notify-started", action=argparse.BooleanOptionalAction, default=env_bool("KAGGLE_NOTIFY_STARTED", True), help="新しい提出を検知したときに開始通知する")
     parser.add_argument("--error-notifications", dest="no_error_notifications", action="store_false", default=None, help="ERROR状態も通知する")
     parser.add_argument("--no-error-notifications", dest="no_error_notifications", action="store_true", default=None, help="ERROR状態は通知しない")
     parser.add_argument("--once", action=argparse.BooleanOptionalAction, default=env_bool("KAGGLE_ONCE"), help="1回だけ確認して終了する")
