@@ -366,6 +366,27 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(args.competition, "cli-comp")
         self.assertEqual(args.interval, 60.0)
 
+
+    def test_cli_can_disable_boolean_env_configuration(self):
+        env = {
+            "KAGGLE_DRY_RUN": "true",
+            "KAGGLE_ONCE": "true",
+            "KAGGLE_NOTIFY_EXISTING": "true",
+            "KAGGLE_NO_ERROR_NOTIFICATIONS": "true",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            args = monitor.parse_args([
+                "--no-dry-run",
+                "--no-once",
+                "--no-notify-existing",
+                "--error-notifications",
+            ])
+
+        self.assertFalse(args.dry_run)
+        self.assertFalse(args.once)
+        self.assertFalse(args.notify_existing)
+        self.assertFalse(args.no_error_notifications)
+
     def test_invalid_boolean_env_value_is_rejected(self):
         with patch.dict(os.environ, {"KAGGLE_ONCE": "sometimes"}, clear=True):
             with self.assertRaises(ValueError):

@@ -366,10 +366,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--ref", default=env_text("KAGGLE_SUBMISSION_REF"), help="特定の提出refだけを監視")
     parser.add_argument("--description", default=env_text("KAGGLE_DESCRIPTION"), help="特定のdescription完全一致だけを監視")
     parser.add_argument("--description-contains", default=env_text("KAGGLE_DESCRIPTION_CONTAINS"), help="descriptionに含まれる文字列で監視対象を絞る")
-    parser.add_argument("--notify-existing", action="store_true", default=env_bool("KAGGLE_NOTIFY_EXISTING"), help="起動時点で既に完了済みの提出も通知する")
-    parser.add_argument("--no-error-notifications", action="store_true", default=env_bool("KAGGLE_NO_ERROR_NOTIFICATIONS"), help="ERROR状態は通知しない")
-    parser.add_argument("--once", action="store_true", default=env_bool("KAGGLE_ONCE"), help="1回だけ確認して終了する")
-    parser.add_argument("--dry-run", action="store_true", default=env_bool("KAGGLE_DRY_RUN"), help="Discordへ送信せず通知文を標準出力へ出す")
+    parser.add_argument("--notify-existing", action=argparse.BooleanOptionalAction, default=env_bool("KAGGLE_NOTIFY_EXISTING"), help="起動時点で既に完了済みの提出も通知する")
+    parser.add_argument("--error-notifications", dest="no_error_notifications", action="store_false", default=None, help="ERROR状態も通知する")
+    parser.add_argument("--no-error-notifications", dest="no_error_notifications", action="store_true", default=None, help="ERROR状態は通知しない")
+    parser.add_argument("--once", action=argparse.BooleanOptionalAction, default=env_bool("KAGGLE_ONCE"), help="1回だけ確認して終了する")
+    parser.add_argument("--dry-run", action=argparse.BooleanOptionalAction, default=env_bool("KAGGLE_DRY_RUN"), help="Discordへ送信せず通知文を標準出力へ出す")
+    parser.set_defaults(no_error_notifications=env_bool("KAGGLE_NO_ERROR_NOTIFICATIONS"))
     return parser.parse_args(argv)
 
 
