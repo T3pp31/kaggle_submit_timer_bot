@@ -1,0 +1,137 @@
+import unittest
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import kaggle_submit_timer_bot as monitor
+
+
+def make_args(**overrides):
+    values = {
+        "ref": None,
+        "description": None,
+        "description_contains": None,
+        "notify_existing": False,
+        "no_error_notifications": False,
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def make_submission(**overrides):
+    submitted = datetime(2026, 12, 14, 13, 2, 57, tzinfo=timezone.utc)
+    values = {
+        "ref": "59868045",
+        "submitted_at": submitted,
+        "description": "test submission",
+        "status": "PENDING",
+        "public_score": "",
+        "private_score": "",
+        "file_name": "submission.csv",
+        "url": "https://www.kaggle.com/code/example",
+        "error_description": "",
+    }
+    values.update(overrides)
+    return monitor.Submission(**values)
+
+
+class MonitorTests(unittest.TestCase):
+    def test_pending_to_complete_sends_formatted_notification(self):
+        now = datetime(2026, 12, 14, 21, 56, 7, tzinfo=timezone.utc)
+        state = {"submissions": {}}
+        messages = []
+        args = make_args()
+
+        pending = make_submission()
+        started = now - timedelta(hours=8, minutes=53, seconds=10)
+        pending.submitted_at = started
+        monitor.process_submissions("comp", [pending], state, args, started + timedelta(minutes=1), messages.append)
+        self.assertEqual(messages, [])
+
+        complete = make_submission(status="COMPLETE", public_score="0.569")
+        complete.submitted_at = started
+        monitor.process_submissions("comp", [complete], state, args, now, messages.append)
+
+        self.assertEqual(len(messages), 1)
+        message = messages[0]
+        self.assertIn("**Submission complete**", message)
+        self.assertIn("competition: `comp`", message)
+        self.assertIn("ref: `59868045`", message)
+        self.assertIn("public score: 0.569", message)
+        self.assertIn("time from submission to completion detected: 8h 53m 10s", message)
+        self.assertIn("- JST: 2026-12-14 22:02:57 (JST)", message)
+        self.assertIn("- New York: 2026-12-14 08:02:57 (EST)", message)
+        self.assertIn("- London: 2026-12-14 13:02:57 (GMT)", message)
+
+    def test_existing_complete_submission_is_suppressed_by_default(self):
+        now = datetime(2026, 12, 14, 22, 0, tzinfo=timezone.utc)
+        state = {"submissions": {}}
+        messages = []
+        complete = make_submission(status="COMPLETE", public_score="0.569")
+
+        sent = monitor.process_submissions("comp", [complete], state, make_args(), now, messages.append)
+
+        self.assertEqual(sent, 0)
+        self.assertEqual(messages, [])
+
+    def test_notify_existing_notifies_completed_submission(self):
+        now = datetime(2026, 12, 14, 22, 0, tzinfo=timezone.utc)
+        state = {"submissions": {}}
+        messages = []
+        complete = make_submission(status="COMPLETE", public_score="0.569")
+
+        sent = monitor.process_submissions("comp", [complete], state, make_args(notify_existing=True), now, messages.append)
+
+        self.assertEqual(sent, 1)
+        self.assertEqual(len(messages), 1)
+
+    def test_complete_without_score_waits_until_score_appears(self):
+        first = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        later = first + timedelta(minutes=5)
+        state = {"submissions": {}}
+        messages = []
+        args = make_args(notify_existing=True)
+
+        complete_no_score = make_submission(status="COMPLETE", public_score="")
+        monitor.process_submissions("comp", [complete_no_score], state, args, first, messages.append)
+        self.assertEqual(messages, [])
+
+        complete_scored = make_submission(status="COMPLETE", public_score="0.569")
+        monitor.process_submissions("comp", [complete_scored], state, args, later, messages.append)
+        self.assertEqual(len(messages), 1)
+        self.assertIn("public score: 0.569", messages[0])
+
+    def test_error_notification(self):
+        now = datetime(2026, 12, 14, 22, 0, tzinfo=timezone.utc)
+        state = {"submissions": {}}
+        messages = []
+        failed = make_submission(status="ERROR", error_description="failed")
+
+        sent = monitor.process_submissions("comp", [failed], state, make_args(notify_existing=True), now, messages.append)
+
+        self.assertEqual(sent, 1)
+        self.assertIn("**Submission error**", messages[0])
+        self.assertIn("error: failed", messages[0])
+
+    def test_submission_from_api_converts_kaggle_object(self):
+        row = SimpleNamespace(
+            ref=59868045,
+            date=datetime(2026, 12, 14, 13, 2, 57),
+            description="desc",
+            status=SimpleNamespace(name="COMPLETE"),
+            public_score="0.569",
+            private_score="",
+            file_name="submission.csv",
+            url="/code/user/notebook",
+            error_description=None,
+        )
+
+        converted = monitor.submission_from_api(row)
+
+        self.assertEqual(converted.ref, "59868045")
+        self.assertEqual(converted.status, "COMPLETE")
+        self.assertEqual(converted.url, "https://www.kaggle.com/code/user/notebook")
+        self.assertEqual(converted.submitted_at.tzinfo, timezone.utc)
+
+
+if __name__ == "__main__":
+    unittest.main()
