@@ -1,44 +1,50 @@
 # kaggle_submit_timer_bot
 
-Kaggle の提出一覧を定期ポーリングし、提出が `COMPLETE` になり public/private score が出たタイミングで Discord Webhook へ通知する軽量ボットです。
+[日本語版 README](README.ja.md)
 
-通知には次を含みます。
+A lightweight bot that polls Kaggle submissions and posts a Discord Webhook notification when a submission reaches `COMPLETE` and a public/private score becomes available.
+
+Each notification includes:
 
 - competition / description / ref / status
-- 提出時刻（UTC/JST/New York/London）
+- submission time in UTC, JST, New York, and London
 - public score / private score
-- 提出からスコア検知までにかかった時間
+- elapsed time from submission until the score was detected
 - Kaggle URL
 
-Kaggle API は完了時刻そのものを返さないため、時間は「提出時刻から、このボットがスコア付き完了を最初に検知した時刻」までです。ポーリング間隔分だけ長く出ることがあります。
+The Kaggle API does not expose the exact scoring completion time. The reported elapsed time is therefore the time from submission until this bot first detects the completed submission with a score. It can be longer than the actual scoring time by up to the polling interval.
 
-## 準備
+## Requirements
 
-1. Kaggle API 認証情報を用意します。通常は `~/.config/kaggle/kaggle.json`、または環境変数 `KAGGLE_USERNAME` / `KAGGLE_KEY` です。
-2. Discord チャンネルの Webhook URL を用意します。
-3. Python 3.10 以降で依存関係を入れます。
+1. Kaggle API credentials, normally either `~/.config/kaggle/kaggle.json` or the `KAGGLE_USERNAME` / `KAGGLE_KEY` environment variables.
+2. A Discord channel Webhook URL.
+3. Python 3.10 or newer.
+
+Install dependencies:
 
 ```bash
 pip install -r requirements.txt
 ```
 
-## 動作確認
+## Dry run
 
-Discord へ送らず通知文だけ確認する場合:
+Print notifications without sending them to Discord:
 
 ```bash
 python kaggle_submit_timer_bot.py enveda-CASMI26-molecule-id-mass-spectra \
   --dry-run --once --notify-existing
 ```
 
-実際に 5 分間隔で監視する場合:
+## Run the monitor
+
+Poll every 5 minutes:
 
 ```bash
 export DISCORD_WEBHOOK_URL='https://discord.com/api/webhooks/...'
 python kaggle_submit_timer_bot.py enveda-CASMI26-molecule-id-mass-spectra --interval 300
 ```
 
-特定の提出だけ見る場合:
+Monitor only selected submissions:
 
 ```bash
 python kaggle_submit_timer_bot.py enveda-CASMI26-molecule-id-mass-spectra \
@@ -48,7 +54,7 @@ python kaggle_submit_timer_bot.py enveda-CASMI26-molecule-id-mass-spectra \
   --description-contains casmi26-ensfuse
 ```
 
-## 通知例
+## Notification example
 
 ```text
 **Submission complete**
@@ -66,39 +72,39 @@ time from submission to completion detected: 8h 53m 10s
 https://www.kaggle.com/competitions/enveda-CASMI26-molecule-id-mass-spectra/submissions
 ```
 
-## 通知の重複防止
+## Duplicate prevention
 
-状態は既定で `.kaggle_submit_timer_bot_state.json` に保存します。通知済みの提出には再送信しません。
+Notification state is stored in `.kaggle_submit_timer_bot_state.json` by default. A submission that was already notified is not sent again.
 
-初回起動時にすでにスコア付き完了だった提出は、過去分の大量通知を避けるため通知しません。起動時点の完了分も通知したい場合は `--notify-existing` を付けてください。
+Submissions that already have a score when the bot first starts are treated as backlog and are not notified by default. Use `--notify-existing` to notify them. This backlog skip is tracked separately, so you can later restart with `--notify-existing` and still send those notifications once.
 
 ## Docker Compose
 
-`.env` に次を書きます（`.env` は git 管理外です）。
+Create `.env` (it is ignored by git):
 
 ```bash
 DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...
 KAGGLE_COMPETITION=enveda-CASMI26-molecule-id-mass-spectra
 KAGGLE_MONITOR_INTERVAL=300
-# Kaggle API設定が ~/.config/kaggle にある場合
+# If your Kaggle API config is in ~/.config/kaggle:
 # KAGGLE_CONFIG_DIR=/home/USER/.config/kaggle
 ```
 
-`KAGGLE_CONFIG_DIR` を設定しない場合は、`kaggle.json` を置いた `./kaggle-config/` を作ってください。どちらも git 管理外です。
+If `KAGGLE_CONFIG_DIR` is not set, create `./kaggle-config/` and place `kaggle.json` there. Both are ignored by git.
 
-起動:
+Start:
 
 ```bash
 docker compose up -d
 ```
 
-ログ確認:
+View logs:
 
 ```bash
 docker compose logs -f
 ```
 
-## テスト
+## Test
 
 ```bash
 python -m unittest -v test_kaggle_submit_timer_bot.py
