@@ -9,6 +9,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlparse
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -180,6 +181,8 @@ def build_message(competition: str, submission: Submission, elapsed_seconds: flo
 
 
 def post_discord_webhook(webhook_url: str, content: str, timeout: int = 20) -> None:
+    if urlparse(webhook_url).scheme.lower() != "https":
+        raise ValueError("Discord Webhook URL must use HTTPS")
     payload = json.dumps({"content": content}, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(
         webhook_url,

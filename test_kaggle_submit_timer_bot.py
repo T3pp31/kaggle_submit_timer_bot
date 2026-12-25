@@ -112,6 +112,10 @@ class MonitorTests(unittest.TestCase):
         self.assertIn("**Submission error**", messages[0])
         self.assertIn("error: failed", messages[0])
 
+    def test_http_webhook_url_is_rejected(self):
+        with self.assertRaises(ValueError):
+            monitor.post_discord_webhook("http://discord.com/api/webhooks/test", "content")
+
     def test_submission_from_api_converts_kaggle_object(self):
         row = SimpleNamespace(
             ref=59868045,
