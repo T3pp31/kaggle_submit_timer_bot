@@ -229,6 +229,18 @@ def monitor_scope_state(state: dict, competition: str, args: argparse.Namespace)
     return scope_state
 
 
+def find_tracked_entry_in_other_scope(state: dict, current_scope_state: dict, competition: str, key: str) -> dict | None:
+    for other_scope_state in state.get("scopes", {}).values():
+        if other_scope_state is current_scope_state:
+            continue
+        if other_scope_state.get("scope", {}).get("competition") != competition:
+            continue
+        entry = other_scope_state.get("submissions", {}).get(key)
+        if isinstance(entry, dict):
+            return entry
+    return None
+
+
 def process_submissions(
     competition: str,
     submissions: Iterable[Submission],
@@ -246,9 +258,14 @@ def process_submissions(
         if not matches_filters(submission, args):
             continue
         key = submission_key(submission)
-        entry = tracked.setdefault(key, {})
+        entry = tracked.get(key)
+        is_new = entry is None
+        if entry is None:
+            previous_entry = find_tracked_entry_in_other_scope(state, scope_state, competition, key)
+            entry = dict(previous_entry) if previous_entry is not None else {}
+            tracked[key] = entry
+            is_new = previous_entry is None
         first_seen = parse_datetime(entry.get("first_seen")) or now
-        is_new = not entry
         entry.update({
             "first_seen": isoformat(first_seen),
             "last_seen": isoformat(now),

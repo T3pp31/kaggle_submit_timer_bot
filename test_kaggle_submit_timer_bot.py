@@ -170,6 +170,24 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(messages, [])
 
+    def test_filter_change_carries_pending_submission_history(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        state = {"scopes": {}}
+        messages = []
+        pending = make_submission(status="PENDING")
+
+        monitor.process_submissions(
+            "comp", [pending], state, make_args(description_contains="test"), first_poll, messages.append
+        )
+        complete = make_submission(status="COMPLETE", public_score="0.569")
+        sent, errors = monitor.process_submissions(
+            "comp", [complete], state, make_args(), first_poll + timedelta(minutes=5), messages.append
+        )
+
+        self.assertEqual(sent, 1)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(messages), 1)
+
     def test_failed_notification_does_not_block_or_duplicate_successes(self):
         now = datetime(2026, 12, 14, 22, 0, tzinfo=timezone.utc)
         state = {"scopes": {}}
