@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -93,15 +94,15 @@ def submission_from_api(row: object) -> Submission:
 
 def load_state(path: Path) -> dict:
     if not path.exists():
-        return {"submissions": {}}
+        return {"scopes": {}}
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
         backup = path.with_suffix(path.suffix + ".broken")
         path.replace(backup)
-        return {"submissions": {}}
-    if not isinstance(state.get("submissions"), dict):
-        state["submissions"] = {}
+        return {"scopes": {}}
+    if not isinstance(state.get("scopes"), dict):
+        state["scopes"] = {}
     return state
 
 
@@ -212,6 +213,22 @@ def matches_filters(submission: Submission, args: argparse.Namespace) -> bool:
     return True
 
 
+def monitor_scope_state(state: dict, competition: str, args: argparse.Namespace) -> dict:
+    scope = {
+        "competition": competition,
+        "ref": args.ref or "",
+        "description": args.description or "",
+        "description_contains": args.description_contains or "",
+    }
+    scope_json = json.dumps(scope, ensure_ascii=False, sort_keys=True)
+    scope_id = hashlib.sha256(scope_json.encode("utf-8")).hexdigest()
+    scopes = state.setdefault("scopes", {})
+    scope_state = scopes.setdefault(scope_id, {"scope": scope, "submissions": {}})
+    if not isinstance(scope_state.get("submissions"), dict):
+        scope_state["submissions"] = {}
+    return scope_state
+
+
 def process_submissions(
     competition: str,
     submissions: Iterable[Submission],
@@ -220,8 +237,9 @@ def process_submissions(
     now: datetime,
     notifier: Callable[[str], None],
 ) -> tuple[int, list[str]]:
-    tracked = state.setdefault("submissions", {})
-    initializing = not state.get("initialized", bool(tracked))
+    scope_state = monitor_scope_state(state, competition, args)
+    tracked = scope_state["submissions"]
+    initializing = not scope_state.get("initialized", bool(tracked))
     sent = 0
     errors = []
     for submission in submissions:
@@ -265,7 +283,7 @@ def process_submissions(
         entry["notified"] = True
         entry.pop("skipped_existing", None)
         sent += 1
-    state["initialized"] = True
+    scope_state["initialized"] = True
     return sent, errors
 
 

@@ -74,7 +74,7 @@ https://www.kaggle.com/competitions/enveda-CASMI26-molecule-id-mass-spectra/subm
 
 ## Duplicate prevention
 
-Notification state is stored in `.kaggle_submit_timer_bot_state.json` by default. A submission that was already notified is not sent again.
+Notification state is stored in `.kaggle_submit_timer_bot_state.json` by default. A submission that was already notified is not sent again. State is tracked separately for each competition and filter combination.
 
 Submissions that already have a score when the bot first starts are treated as backlog and are not notified by default. Use `--notify-existing` to notify them. This backlog skip is tracked separately, so you can later restart with `--notify-existing` and still send those notifications once.
 

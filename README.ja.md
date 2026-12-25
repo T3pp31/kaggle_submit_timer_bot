@@ -70,7 +70,7 @@ https://www.kaggle.com/competitions/enveda-CASMI26-molecule-id-mass-spectra/subm
 
 ## 通知の重複防止
 
-状態は既定で `.kaggle_submit_timer_bot_state.json` に保存します。通知済みの提出には再送信しません。
+状態は既定で `.kaggle_submit_timer_bot_state.json` に保存します。通知済みの提出には再送信しません。状態はコンペと絞り込み条件の組み合わせごとに分けて管理されます。
 
 初回起動時にすでにスコア付き完了だった提出は、過去分の大量通知を避けるため通知しません。通知したい場合は `--notify-existing` を付けてください。この見送り状態は通知済みとは別に記録されるため、後から `--notify-existing` 付きで再起動すれば一度だけ通知できます。
 

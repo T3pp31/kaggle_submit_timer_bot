@@ -34,6 +34,13 @@ def make_submission(**overrides):
     return monitor.Submission(**values)
 
 
+def tracked_entries(state):
+    scopes = state.get("scopes", {})
+    if len(scopes) != 1:
+        raise AssertionError(f"expected exactly one monitor scope, got {len(scopes)}")
+    return next(iter(scopes.values()))["submissions"]
+
+
 class MonitorTests(unittest.TestCase):
     def test_pending_to_complete_sends_formatted_notification(self):
         now = datetime(2026, 12, 14, 21, 56, 7, tzinfo=timezone.utc)
@@ -137,7 +144,7 @@ class MonitorTests(unittest.TestCase):
 
         monitor.process_submissions("comp", [complete], state, make_args(), first_poll, messages.append)
         self.assertEqual(messages, [])
-        self.assertTrue(state["submissions"]["59868045"]["skipped_existing"])
+        self.assertTrue(tracked_entries(state)["59868045"]["skipped_existing"])
 
         monitor.process_submissions("comp", [complete], state, make_args(), first_poll + timedelta(minutes=5), messages.append)
         self.assertEqual(messages, [])
@@ -150,9 +157,23 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(len(messages), 1)
         self.assertIn("time from submission to completion detected: 6h 57m 3s", messages[0])
 
+    def test_changed_filter_scope_suppresses_existing_backlog(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        state = {"scopes": {}}
+        messages = []
+
+        monitor.process_submissions("comp", [], state, make_args(ref="other"), first_poll, messages.append)
+        complete = make_submission(status="COMPLETE", public_score="0.569")
+        sent, errors = monitor.process_submissions("comp", [complete], state, make_args(), first_poll + timedelta(minutes=5), messages.append)
+
+        self.assertEqual(sent, 0)
+        self.assertEqual(errors, [])
+        self.assertEqual(messages, [])
+
     def test_failed_notification_does_not_block_or_duplicate_successes(self):
         now = datetime(2026, 12, 14, 22, 0, tzinfo=timezone.utc)
-        state = {"submissions": {}, "initialized": True}
+        state = {"scopes": {}}
+        monitor.process_submissions("comp", [], state, make_args(), now - timedelta(minutes=5), lambda content: None)
         first = make_submission(ref="1", status="COMPLETE", public_score="0.1", description="first")
         second = make_submission(ref="2", status="COMPLETE", public_score="0.2", description="second")
         delivered = []
@@ -168,8 +189,8 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(sent, 1)
         self.assertEqual(len(errors), 1)
         self.assertEqual(len(delivered), 1)
-        self.assertTrue(state["submissions"]["1"]["notified"])
-        self.assertNotIn("notified", state["submissions"]["2"])
+        self.assertTrue(tracked_entries(state)["1"]["notified"])
+        self.assertNotIn("notified", tracked_entries(state)["2"])
 
         sent, errors = monitor.process_submissions("comp", [first, second], state, make_args(), now, flaky_notifier)
 
@@ -180,7 +201,8 @@ class MonitorTests(unittest.TestCase):
     def test_retry_uses_first_score_detection_time(self):
         first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
         retry_poll = first_poll + timedelta(minutes=10)
-        state = {"submissions": {}, "initialized": True}
+        state = {"scopes": {}}
+        monitor.process_submissions("comp", [], state, make_args(), first_poll - timedelta(minutes=5), lambda content: None)
         submission = make_submission(status="COMPLETE", public_score="0.569")
         messages = []
 
