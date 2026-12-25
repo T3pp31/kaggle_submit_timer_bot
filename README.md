@@ -44,7 +44,7 @@ At minimum set:
 - `KAGGLE_COMPETITION`
 - either `KAGGLE_USERNAME` / `KAGGLE_KEY` or `KAGGLE_CONFIG_DIR` pointing to a directory containing `kaggle.json`
 
-Started notifications are enabled by default. Set `KAGGLE_NOTIFY_STARTED=false` or pass `--no-notify-started` to disable them; `--notify-started` enables them explicitly.
+Started notifications are enabled by default. Set `KAGGLE_NOTIFY_STARTED=false` or pass `--no-notify-started` to disable them; `--notify-started` enables them explicitly. A submission first detected while started notifications are disabled is not notified later if they are re-enabled.
 
 ## Dry run
 

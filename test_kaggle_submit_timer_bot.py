@@ -374,6 +374,25 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(messages, [])
 
+    def test_started_disabled_at_first_detection_does_not_send_after_reenabling(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        state = {"scopes": {}, "competitions": {}}
+        messages = []
+        disabled_args = make_args(notify_started=False)
+        enabled_args = make_args(notify_started=True)
+        pending = make_submission(status="PENDING")
+
+        monitor.process_submissions("comp", [], state, disabled_args, first_poll, messages.append)
+        monitor.process_submissions("comp", [pending], state, disabled_args, first_poll + timedelta(minutes=5), messages.append)
+        complete = make_submission(status="COMPLETE", public_score="0.569")
+        sent, errors = monitor.process_submissions("comp", [complete], state, enabled_args, first_poll + timedelta(minutes=10), messages.append)
+
+        self.assertEqual(sent, 1)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(messages), 1)
+        self.assertIn("**Submission complete**", messages[0])
+        self.assertNotIn("**Submission started**", messages[0])
+
     def test_legacy_state_entry_does_not_send_started_notification(self):
         first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
         state = {"scopes": {}, "competitions": {}}

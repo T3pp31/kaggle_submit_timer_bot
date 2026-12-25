@@ -42,7 +42,7 @@ cp .env_example .env
 - `KAGGLE_COMPETITION`
 - `KAGGLE_USERNAME` / `KAGGLE_KEY`、または `kaggle.json` を含むディレクトリへの `KAGGLE_CONFIG_DIR`
 
-開始通知は既定で有効です。無効化するには `KAGGLE_NOTIFY_STARTED=false` または `--no-notify-started` を使います。明示的に有効化する場合は `--notify-started` です。
+開始通知は既定で有効です。無効化するには `KAGGLE_NOTIFY_STARTED=false` または `--no-notify-started` を使います。明示的に有効化する場合は `--notify-started` です。開始通知が無効な状態で初めて検知した提出には、後から再有効化しても開始通知を送りません。
 
 ## 動作確認
 

@@ -365,6 +365,7 @@ def process_submissions(
             )
             if entry["started_eligible"]:
                 entry["started_status"] = submission.status
+                entry["started_disabled_on_first_seen"] = not args.notify_started
         entry.update({
             "first_seen": isoformat(first_seen),
             "last_seen": isoformat(now),
@@ -376,6 +377,7 @@ def process_submissions(
             args.notify_started
             and entry.get("started_eligible")
             and not entry.get("started_notified")
+            and not entry.get("started_disabled_on_first_seen")
             and not entry.get("notified")
         ):
             started_submission = submission
