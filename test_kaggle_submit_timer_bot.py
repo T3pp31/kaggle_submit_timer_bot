@@ -452,6 +452,28 @@ class MonitorTests(unittest.TestCase):
             path.write_text("[]", encoding="utf-8")
             self.assertEqual(monitor.load_state(path), {"scopes": {}, "competitions": {}})
 
+
+    def test_save_merged_state_preserves_other_competitions(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "state.json"
+            disk_state = {
+                "scopes": {"scope-a": {"initialized": True}},
+                "competitions": {"comp-a": {"submissions": {"1": {"notified": True}}}},
+            }
+            monitor.save_state(path, disk_state)
+            memory_state = {
+                "scopes": {"scope-b": {"initialized": True}},
+                "competitions": {"comp-b": {"submissions": {"2": {"notified": True}}}},
+            }
+
+            monitor.save_merged_state(path, memory_state)
+            merged = monitor.load_state(path)
+
+            self.assertTrue(merged["competitions"]["comp-a"]["submissions"]["1"]["notified"])
+            self.assertTrue(merged["competitions"]["comp-b"]["submissions"]["2"]["notified"])
+            self.assertIn("scope-a", merged["scopes"])
+            self.assertIn("scope-b", merged["scopes"])
+
     def test_load_environment_reads_dotenv_from_working_directory(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             Path(tmpdir, ".env").write_text("KAGGLE_COMPETITION=dotenv-comp\nKAGGLE_DRY_RUN=true\n", encoding="utf-8")

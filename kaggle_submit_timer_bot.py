@@ -136,6 +136,53 @@ def save_state(path: Path, state: dict) -> None:
     tmp.replace(path)
 
 
+
+def merge_state(base: dict, incoming: dict) -> dict:
+    base_scopes = base.setdefault("scopes", {})
+    incoming_scopes = incoming.get("scopes", {})
+    if isinstance(base_scopes, dict) and isinstance(incoming_scopes, dict):
+        for scope_id, scope_state in incoming_scopes.items():
+            if not isinstance(scope_state, dict):
+                continue
+            existing = base_scopes.get(scope_id)
+            if not isinstance(existing, dict):
+                base_scopes[scope_id] = scope_state
+                continue
+            merged = {**existing, **scope_state}
+            existing_skipped = existing.get("skipped_existing", {})
+            incoming_skipped = scope_state.get("skipped_existing", {})
+            if isinstance(existing_skipped, dict) or isinstance(incoming_skipped, dict):
+                merged["skipped_existing"] = {
+                    **(existing_skipped if isinstance(existing_skipped, dict) else {}),
+                    **(incoming_skipped if isinstance(incoming_skipped, dict) else {}),
+                }
+            base_scopes[scope_id] = merged
+
+    base_competitions = base.setdefault("competitions", {})
+    incoming_competitions = incoming.get("competitions", {})
+    if isinstance(base_competitions, dict) and isinstance(incoming_competitions, dict):
+        for competition, comp_state in incoming_competitions.items():
+            if not isinstance(comp_state, dict):
+                continue
+            existing = base_competitions.get(competition)
+            if not isinstance(existing, dict):
+                base_competitions[competition] = comp_state
+                continue
+            merged = {**existing, **comp_state}
+            existing_submissions = existing.get("submissions", {})
+            incoming_submissions = comp_state.get("submissions", {})
+            merged["submissions"] = {
+                **(existing_submissions if isinstance(existing_submissions, dict) else {}),
+                **(incoming_submissions if isinstance(incoming_submissions, dict) else {}),
+            }
+            base_competitions[competition] = merged
+    return base
+
+
+def save_merged_state(path: Path, state: dict) -> None:
+    merged = merge_state(load_state(path), state)
+    save_state(path, merged)
+
 def format_elapsed(seconds: float) -> str:
     total = max(0, int(seconds))
     hours, rem = divmod(total, 3600)
@@ -414,7 +461,7 @@ def main(argv: list[str] | None = None) -> int:
             submissions = fetch_submissions(args.competition, args.page_size)
             sent, notification_errors = process_submissions(args.competition, submissions, state, args, now, notifier)
             if not args.dry_run:
-                save_state(args.state_path, state)
+                save_merged_state(args.state_path, state)
             for error in notification_errors:
                 print(f"[{isoformat(now)}] notification error: {error}", file=sys.stderr, flush=True)
             had_error = bool(notification_errors)
