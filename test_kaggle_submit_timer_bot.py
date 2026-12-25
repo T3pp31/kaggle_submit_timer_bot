@@ -68,9 +68,10 @@ class MonitorTests(unittest.TestCase):
         messages = []
         complete = make_submission(status="COMPLETE", public_score="0.569")
 
-        sent = monitor.process_submissions("comp", [complete], state, make_args(), now, messages.append)
+        sent, errors = monitor.process_submissions("comp", [complete], state, make_args(), now, messages.append)
 
         self.assertEqual(sent, 0)
+        self.assertEqual(errors, [])
         self.assertEqual(messages, [])
 
     def test_notify_existing_notifies_completed_submission(self):
@@ -79,9 +80,10 @@ class MonitorTests(unittest.TestCase):
         messages = []
         complete = make_submission(status="COMPLETE", public_score="0.569")
 
-        sent = monitor.process_submissions("comp", [complete], state, make_args(notify_existing=True), now, messages.append)
+        sent, errors = monitor.process_submissions("comp", [complete], state, make_args(notify_existing=True), now, messages.append)
 
         self.assertEqual(sent, 1)
+        self.assertEqual(errors, [])
         self.assertEqual(len(messages), 1)
 
     def test_complete_without_score_waits_until_score_appears(self):
@@ -106,7 +108,7 @@ class MonitorTests(unittest.TestCase):
         messages = []
         failed = make_submission(status="ERROR", error_description="failed")
 
-        sent = monitor.process_submissions("comp", [failed], state, make_args(notify_existing=True), now, messages.append)
+        sent, errors = monitor.process_submissions("comp", [failed], state, make_args(notify_existing=True), now, messages.append)
 
         self.assertEqual(sent, 1)
         self.assertIn("**Submission error**", messages[0])
@@ -121,9 +123,10 @@ class MonitorTests(unittest.TestCase):
 
         monitor.process_submissions("comp", [], state, args, first_poll, messages.append)
         complete = make_submission(status="COMPLETE", public_score="0.569")
-        sent = monitor.process_submissions("comp", [complete], state, args, second_poll, messages.append)
+        sent, errors = monitor.process_submissions("comp", [complete], state, args, second_poll, messages.append)
 
         self.assertEqual(sent, 1)
+        self.assertEqual(errors, [])
         self.assertEqual(len(messages), 1)
 
     def test_skipped_existing_can_be_notified_with_notify_existing_later(self):
@@ -139,11 +142,39 @@ class MonitorTests(unittest.TestCase):
         monitor.process_submissions("comp", [complete], state, make_args(), first_poll + timedelta(minutes=5), messages.append)
         self.assertEqual(messages, [])
 
-        sent = monitor.process_submissions(
+        sent, errors = monitor.process_submissions(
             "comp", [complete], state, make_args(notify_existing=True), first_poll + timedelta(minutes=10), messages.append
         )
         self.assertEqual(sent, 1)
+        self.assertEqual(errors, [])
         self.assertEqual(len(messages), 1)
+
+    def test_failed_notification_does_not_block_or_duplicate_successes(self):
+        now = datetime(2026, 12, 14, 22, 0, tzinfo=timezone.utc)
+        state = {"submissions": {}, "initialized": True}
+        first = make_submission(ref="1", status="COMPLETE", public_score="0.1", description="first")
+        second = make_submission(ref="2", status="COMPLETE", public_score="0.2", description="second")
+        delivered = []
+
+        def flaky_notifier(content):
+            if "description: first" in content:
+                delivered.append(content)
+                return
+            raise RuntimeError("rate limited")
+
+        sent, errors = monitor.process_submissions("comp", [first, second], state, make_args(), now, flaky_notifier)
+
+        self.assertEqual(sent, 1)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(len(delivered), 1)
+        self.assertTrue(state["submissions"]["1"]["notified"])
+        self.assertNotIn("notified", state["submissions"]["2"])
+
+        sent, errors = monitor.process_submissions("comp", [first, second], state, make_args(), now, flaky_notifier)
+
+        self.assertEqual(sent, 0)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(len(delivered), 1)
 
     def test_http_webhook_url_is_rejected(self):
         with self.assertRaises(ValueError):

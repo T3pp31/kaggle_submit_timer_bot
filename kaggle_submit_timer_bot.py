@@ -219,10 +219,11 @@ def process_submissions(
     args: argparse.Namespace,
     now: datetime,
     notifier: Callable[[str], None],
-) -> int:
+) -> tuple[int, list[str]]:
     tracked = state.setdefault("submissions", {})
     initializing = not state.get("initialized", bool(tracked))
     sent = 0
+    errors = []
     for submission in submissions:
         if not matches_filters(submission, args):
             continue
@@ -254,13 +255,17 @@ def process_submissions(
 
         started_at = submission.submitted_at or first_seen
         elapsed = (now - started_at).total_seconds()
-        notifier(build_message(competition, submission, elapsed))
+        try:
+            notifier(build_message(competition, submission, elapsed))
+        except Exception as exc:
+            errors.append(f"{key}: {type(exc).__name__}: {exc}")
+            continue
         entry["notified"] = True
         entry.pop("skipped_existing", None)
         entry["completion_detected_at"] = isoformat(now)
         sent += 1
     state["initialized"] = True
-    return sent
+    return sent, errors
 
 
 def positive_float(value: str) -> float:
@@ -306,9 +311,12 @@ def main(argv: list[str] | None = None) -> int:
         try:
             submissions = fetch_submissions(args.competition, args.page_size)
             state = load_state(args.state_path)
-            sent = process_submissions(args.competition, submissions, state, args, now, notifier)
+            sent, notification_errors = process_submissions(args.competition, submissions, state, args, now, notifier)
             if not args.dry_run:
                 save_state(args.state_path, state)
+            for error in notification_errors:
+                print(f"[{isoformat(now)}] notification error: {error}", file=sys.stderr, flush=True)
+            had_error = bool(notification_errors)
             print(f"[{isoformat(now)}] checked {len(submissions)} submissions, notified {sent}", flush=True)
         except Exception as exc:
             had_error = True
