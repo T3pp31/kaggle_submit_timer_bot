@@ -26,6 +26,22 @@ Install dependencies:
 pip install -r requirements.txt
 ```
 
+## Configuration
+
+Copy the example file and edit `.env` (`.env` is ignored by git):
+
+```bash
+cp .env_example .env
+```
+
+`.env` can contain the Discord Webhook URL, Kaggle competition, Kaggle API credentials, polling interval, filters, and behavior flags. See `.env_example` for all supported variables. This bot uses a Discord Webhook, not a Discord Bot token. Direct Python runs load `.env` automatically when it exists, and command-line arguments override environment variables.
+
+At minimum set:
+
+- `DISCORD_WEBHOOK_URL`
+- `KAGGLE_COMPETITION`
+- either `KAGGLE_USERNAME` / `KAGGLE_KEY` or `KAGGLE_CONFIG_DIR` pointing to a directory containing `kaggle.json`
+
 ## Dry run
 
 Print notifications without sending them to Discord:
@@ -37,10 +53,10 @@ python kaggle_submit_timer_bot.py enveda-CASMI26-molecule-id-mass-spectra \
 
 ## Run the monitor
 
-Poll every 5 minutes:
+Poll every 5 minutes using `.env`, or pass the competition and options explicitly:
 
 ```bash
-export DISCORD_WEBHOOK_URL='https://discord.com/api/webhooks/...'
+python kaggle_submit_timer_bot.py
 python kaggle_submit_timer_bot.py enveda-CASMI26-molecule-id-mass-spectra --interval 300
 ```
 
@@ -80,17 +96,13 @@ Submissions that already have a score when the bot first starts are treated as b
 
 ## Docker Compose
 
-Create `.env` (it is ignored by git):
+Docker Compose requires `.env`; create it from `.env_example` first:
 
 ```bash
-DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...
-KAGGLE_COMPETITION=enveda-CASMI26-molecule-id-mass-spectra
-KAGGLE_MONITOR_INTERVAL=300
-# If your Kaggle API config is in ~/.config/kaggle:
-# KAGGLE_CONFIG_DIR=/home/USER/.config/kaggle
+cp .env_example .env
 ```
 
-If `KAGGLE_CONFIG_DIR` is not set, create `./kaggle-config/` and place `kaggle.json` there. Both are ignored by git.
+All settings are read from `.env`. If you use `kaggle.json` instead of `KAGGLE_USERNAME` / `KAGGLE_KEY`, either set `KAGGLE_CONFIG_DIR` to the directory containing it or place it in `./kaggle-config/`. `.env`, `kaggle-config/`, and the state file are ignored by git.
 
 Start:
 

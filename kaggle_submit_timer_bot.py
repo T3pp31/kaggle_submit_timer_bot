@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import sys
 import time
@@ -38,9 +39,11 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def as_utc(value: datetime | None) -> datetime | None:
+def as_utc(value: datetime | str | None) -> datetime | None:
     if value is None:
         return None
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
@@ -50,10 +53,13 @@ def isoformat(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat()
 
 
-def parse_datetime(value: str | None) -> datetime | None:
-    if not value:
+def parse_datetime(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
         return None
-    return datetime.fromisoformat(value).astimezone(timezone.utc)
+    try:
+        return datetime.fromisoformat(value).astimezone(timezone.utc)
+    except ValueError:
+        return None
 
 
 def status_name(status: object) -> str:
@@ -75,32 +81,47 @@ def fetch_submissions(competition: str, page_size: int) -> list[Submission]:
     return [submission_from_api(row) for row in rows]
 
 
+def api_text(row: object, name: str) -> str:
+    value = getattr(row, name, None)
+    return "" if value is None else str(value)
+
+
 def submission_from_api(row: object) -> Submission:
-    url = str(getattr(row, "url", "") or "")
+    url = api_text(row, "url")
     if url.startswith("/"):
         url = KAGGLE_BASE_URL + url
     return Submission(
-        ref=str(getattr(row, "ref", "") or ""),
+        ref=api_text(row, "ref"),
         submitted_at=as_utc(getattr(row, "date", None)),
-        description=str(getattr(row, "description", "") or ""),
+        description=api_text(row, "description"),
         status=status_name(getattr(row, "status", "")),
-        public_score=str(getattr(row, "public_score", "") or ""),
-        private_score=str(getattr(row, "private_score", "") or ""),
-        file_name=str(getattr(row, "file_name", "") or ""),
+        public_score=api_text(row, "public_score"),
+        private_score=api_text(row, "private_score"),
+        file_name=api_text(row, "file_name"),
         url=url,
-        error_description=str(getattr(row, "error_description", "") or ""),
+        error_description=api_text(row, "error_description"),
     )
+
+
+def empty_state() -> dict:
+    return {"scopes": {}, "competitions": {}}
+
+
+def quarantine_state(path: Path) -> dict:
+    backup = path.with_suffix(path.suffix + ".broken")
+    path.replace(backup)
+    return empty_state()
 
 
 def load_state(path: Path) -> dict:
     if not path.exists():
-        return {"scopes": {}, "competitions": {}}
+        return empty_state()
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        backup = path.with_suffix(path.suffix + ".broken")
-        path.replace(backup)
-        return {"scopes": {}, "competitions": {}}
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return quarantine_state(path)
+    if not isinstance(state, dict):
+        return quarantine_state(path)
     if not isinstance(state.get("scopes"), dict):
         state["scopes"] = {}
     if not isinstance(state.get("competitions"), dict):
@@ -186,7 +207,7 @@ def build_message(competition: str, submission: Submission, elapsed_seconds: flo
 def post_discord_webhook(webhook_url: str, content: str, timeout: int = 20) -> None:
     if urlparse(webhook_url).scheme.lower() != "https":
         raise ValueError("Discord Webhook URL must use HTTPS")
-    payload = json.dumps({"content": content}, ensure_ascii=False).encode("utf-8")
+    payload = json.dumps({"content": content, "allowed_mentions": {"parse": []}}, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(
         webhook_url,
         data=payload,
@@ -215,22 +236,30 @@ def matches_filters(submission: Submission, args: argparse.Namespace) -> bool:
     return True
 
 
+FILTER_FIELDS = ("ref", "description", "description_contains")
+
+
 def monitor_scope_state(state: dict, competition: str, args: argparse.Namespace) -> dict:
-    scope = {
-        "competition": competition,
-        "ref": args.ref or "",
-        "description": args.description or "",
-        "description_contains": args.description_contains or "",
-    }
+    scope = {"competition": competition}
+    scope.update({field: getattr(args, field) or "" for field in FILTER_FIELDS})
     scope_json = json.dumps(scope, ensure_ascii=False, sort_keys=True)
     scope_id = hashlib.sha256(scope_json.encode("utf-8")).hexdigest()
     scopes = state.setdefault("scopes", {})
-    return scopes.setdefault(scope_id, {"scope": scope})
+    scope_state = scopes.setdefault(scope_id, {"scope": scope})
+    if not isinstance(scope_state, dict):
+        scope_state = {"scope": scope}
+        scopes[scope_id] = scope_state
+    if not isinstance(scope_state.get("skipped_existing"), dict):
+        scope_state["skipped_existing"] = {}
+    return scope_state
 
 
 def competition_state(state: dict, competition: str) -> dict:
     competitions = state.setdefault("competitions", {})
     comp_state = competitions.setdefault(competition, {"submissions": {}})
+    if not isinstance(comp_state, dict):
+        comp_state = {"submissions": {}}
+        competitions[competition] = comp_state
     if not isinstance(comp_state.get("submissions"), dict):
         comp_state["submissions"] = {}
     return comp_state
@@ -254,8 +283,18 @@ def process_submissions(
             continue
         key = submission_key(submission)
         entry = tracked.setdefault(key, {})
+        if not isinstance(entry, dict):
+            entry = {}
+            tracked[key] = entry
         first_seen = parse_datetime(entry.get("first_seen")) or now
         is_new = not entry
+
+        score_ready = submission.status == "COMPLETE" and bool(submission.public_score or submission.private_score)
+        should_notify_error = submission.status == "ERROR" and not args.no_error_notifications
+        ready = score_ready or should_notify_error
+        terminal_now = score_ready or submission.status == "ERROR"
+        if is_new:
+            entry["terminal_on_first_seen"] = terminal_now
         entry.update({
             "first_seen": isoformat(first_seen),
             "last_seen": isoformat(now),
@@ -263,9 +302,6 @@ def process_submissions(
             "ref": submission.ref,
         })
 
-        score_ready = submission.status == "COMPLETE" and bool(submission.public_score or submission.private_score)
-        should_notify_error = submission.status == "ERROR" and not args.no_error_notifications
-        ready = score_ready or should_notify_error
         if not ready:
             continue
 
@@ -273,11 +309,12 @@ def process_submissions(
             continue
         detected_at = parse_datetime(entry.get("completion_detected_at")) or now
         entry["completion_detected_at"] = isoformat(detected_at)
-        if entry.get("skipped_existing") and not args.notify_existing:
+        skipped_existing = scope_state["skipped_existing"]
+        if key in skipped_existing and not args.notify_existing:
             continue
-        if initializing and is_new and not args.notify_existing:
-            entry["skipped_existing"] = True
-            entry["completion_detected_at"] = isoformat(now)
+        was_terminal_backlog = entry.get("terminal_on_first_seen", terminal_now)
+        if initializing and was_terminal_backlog and not args.notify_existing:
+            skipped_existing[key] = isoformat(now)
             continue
 
         started_at = submission.submitted_at or first_seen
@@ -288,7 +325,7 @@ def process_submissions(
             errors.append(f"{key}: {type(exc).__name__}: {exc}")
             continue
         entry["notified"] = True
-        entry.pop("skipped_existing", None)
+        skipped_existing.pop(key, None)
         sent += 1
     scope_state["initialized"] = True
     return sent, errors
@@ -296,30 +333,65 @@ def process_submissions(
 
 def positive_float(value: str) -> float:
     parsed = float(value)
-    if parsed <= 0:
-        raise argparse.ArgumentTypeError("0より大きい値を指定してください")
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise argparse.ArgumentTypeError("0より大きい有限値を指定してください")
     return parsed
+
+
+def env_text(name: str) -> str | None:
+    value = os.environ.get(name)
+    return value if value else None
+
+
+def env_bool(name: str) -> bool:
+    value = os.environ.get(name)
+    if value is None or value == "":
+        return False
+    normalized = value.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{name} は true/false で指定してください")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("competition", help="Kaggleコンペ名（例: enveda-CASMI26-molecule-id-mass-spectra）")
+    parser.add_argument("competition", nargs="?", default=env_text("KAGGLE_COMPETITION"), help="Kaggleコンペ名。省略時は KAGGLE_COMPETITION を使用")
     parser.add_argument("--webhook-url", default=os.environ.get("DISCORD_WEBHOOK_URL", ""), help="Discord Webhook URL。省略時は DISCORD_WEBHOOK_URL を使用")
-    parser.add_argument("--interval", type=positive_float, default=300, help="ポーリング間隔（秒）。既定: 300")
-    parser.add_argument("--page-size", type=int, default=20, help="取得する最新提出数。既定: 20")
-    parser.add_argument("--state-path", type=Path, default=Path(".kaggle_submit_timer_bot_state.json"), help="通知状態ファイル")
-    parser.add_argument("--ref", help="特定の提出refだけを監視")
-    parser.add_argument("--description", help="特定のdescription完全一致だけを監視")
-    parser.add_argument("--description-contains", help="descriptionに含まれる文字列で監視対象を絞る")
-    parser.add_argument("--notify-existing", action="store_true", help="起動時点で既に完了済みの提出も通知する")
-    parser.add_argument("--no-error-notifications", action="store_true", help="ERROR状態は通知しない")
-    parser.add_argument("--once", action="store_true", help="1回だけ確認して終了する")
-    parser.add_argument("--dry-run", action="store_true", help="Discordへ送信せず通知文を標準出力へ出す")
+    parser.add_argument("--interval", type=positive_float, default=os.environ.get("KAGGLE_MONITOR_INTERVAL", "300"), help="ポーリング間隔（秒）。既定: 300")
+    parser.add_argument("--page-size", type=int, default=os.environ.get("KAGGLE_PAGE_SIZE", "20"), help="取得する最新提出数。既定: 20")
+    parser.add_argument("--state-path", type=Path, default=os.environ.get("KAGGLE_STATE_PATH", ".kaggle_submit_timer_bot_state.json"), help="通知状態ファイル")
+    parser.add_argument("--ref", default=env_text("KAGGLE_SUBMISSION_REF"), help="特定の提出refだけを監視")
+    parser.add_argument("--description", default=env_text("KAGGLE_DESCRIPTION"), help="特定のdescription完全一致だけを監視")
+    parser.add_argument("--description-contains", default=env_text("KAGGLE_DESCRIPTION_CONTAINS"), help="descriptionに含まれる文字列で監視対象を絞る")
+    parser.add_argument("--notify-existing", action="store_true", default=env_bool("KAGGLE_NOTIFY_EXISTING"), help="起動時点で既に完了済みの提出も通知する")
+    parser.add_argument("--no-error-notifications", action="store_true", default=env_bool("KAGGLE_NO_ERROR_NOTIFICATIONS"), help="ERROR状態は通知しない")
+    parser.add_argument("--once", action="store_true", default=env_bool("KAGGLE_ONCE"), help="1回だけ確認して終了する")
+    parser.add_argument("--dry-run", action="store_true", default=env_bool("KAGGLE_DRY_RUN"), help="Discordへ送信せず通知文を標準出力へ出す")
     return parser.parse_args(argv)
 
 
+def load_environment() -> None:
+    try:
+        from dotenv import load_dotenv
+    except ImportError as exc:
+        raise RuntimeError("python-dotenv パッケージがありません。`pip install -r requirements.txt` を実行してください。") from exc
+
+    paths = [Path.cwd() / ".env", Path(__file__).resolve().parent / ".env"]
+    for path in dict.fromkeys(paths):
+        load_dotenv(path)
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
+    load_environment()
+
+    try:
+        args = parse_args(argv)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    if not args.competition:
+        raise SystemExit("Kaggleコンペ名が必要です。引数または KAGGLE_COMPETITION を設定してください")
     if args.page_size < 1 or args.page_size > 100:
         raise SystemExit("--page-size は 1〜100 で指定してください")
     if not args.dry_run and not args.webhook_url:
@@ -331,12 +403,12 @@ def main(argv: list[str] | None = None) -> int:
         else:
             post_discord_webhook(args.webhook_url, content)
 
+    state = load_state(args.state_path)
     while True:
         now = utcnow()
         had_error = False
         try:
             submissions = fetch_submissions(args.competition, args.page_size)
-            state = load_state(args.state_path)
             sent, notification_errors = process_submissions(args.competition, submissions, state, args, now, notifier)
             if not args.dry_run:
                 save_state(args.state_path, state)

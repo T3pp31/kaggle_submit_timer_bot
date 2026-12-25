@@ -2,18 +2,17 @@ services:
   kaggle_submit_timer_bot:
     build: .
     container_name: kaggle_submit_timer_bot
+    env_file:
+      - .env
     environment:
-      - TZ=Asia/Tokyo
-      - DISCORD_WEBHOOK_URL=${DISCORD_WEBHOOK_URL:-}
+      - TZ=${TZ:-Asia/Tokyo}
+      - KAGGLE_CONFIG_DIR=/root/.config/kaggle
     volumes:
       - ${KAGGLE_CONFIG_DIR:-./kaggle-config}:/root/.config/kaggle:ro
       - bot_state:/app/state
     command:
-      - ${KAGGLE_COMPETITION:?KAGGLE_COMPETITION is required}
       - --state-path
-      - /app/state/.kaggle_submit_timer_bot_state.json
-      - --interval
-      - ${KAGGLE_MONITOR_INTERVAL:-300}
+      - ${KAGGLE_STATE_PATH:-/app/state/.kaggle_submit_timer_bot_state.json}
     restart: unless-stopped
 
 volumes:

@@ -24,6 +24,22 @@ Kaggle API は完了時刻そのものを返さないため、時間は「提出
 pip install -r requirements.txt
 ```
 
+## 設定
+
+例をコピーして `.env` を編集します（`.env` は git 管理外です）。
+
+```bash
+cp .env_example .env
+```
+
+`.env` には Discord Webhook URL、Kaggleコンペ、Kaggle API認証情報、ポーリング間隔、絞り込み条件、動作フラグをまとめられます。対応している変数は `.env_example` を参照してください。このボットは Discord Botトークンではなく Discord Webhook を使います。Python直接実行でも `.env` があれば自動で読み込み、コマンドライン引数は環境変数より優先されます。
+
+最低限必要な設定:
+
+- `DISCORD_WEBHOOK_URL`
+- `KAGGLE_COMPETITION`
+- `KAGGLE_USERNAME` / `KAGGLE_KEY`、または `kaggle.json` を含むディレクトリへの `KAGGLE_CONFIG_DIR`
+
 ## 動作確認
 
 Discord へ送らず通知文だけ確認する場合:
@@ -33,10 +49,10 @@ python kaggle_submit_timer_bot.py enveda-CASMI26-molecule-id-mass-spectra \
   --dry-run --once --notify-existing
 ```
 
-実際に 5 分間隔で監視する場合:
+`.env` の設定で監視する場合、またはコンペ名とオプションを明示する場合:
 
 ```bash
-export DISCORD_WEBHOOK_URL='https://discord.com/api/webhooks/...'
+python kaggle_submit_timer_bot.py
 python kaggle_submit_timer_bot.py enveda-CASMI26-molecule-id-mass-spectra --interval 300
 ```
 
@@ -76,17 +92,13 @@ https://www.kaggle.com/competitions/enveda-CASMI26-molecule-id-mass-spectra/subm
 
 ## Docker Compose
 
-`.env` に次を書きます（`.env` は git 管理外です）。
+Docker Compose では `.env` が必須です。先に `.env_example` から作成してください。
 
 ```bash
-DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...
-KAGGLE_COMPETITION=enveda-CASMI26-molecule-id-mass-spectra
-KAGGLE_MONITOR_INTERVAL=300
-# Kaggle API設定が ~/.config/kaggle にある場合
-# KAGGLE_CONFIG_DIR=/home/USER/.config/kaggle
+cp .env_example .env
 ```
 
-`KAGGLE_CONFIG_DIR` を設定しない場合は、`kaggle.json` を置いた `./kaggle-config/` を作ってください。どちらも git 管理外です。
+設定はすべて `.env` から読み込みます。`KAGGLE_USERNAME` / `KAGGLE_KEY` ではなく `kaggle.json` を使う場合は、`KAGGLE_CONFIG_DIR` にそのディレクトリを設定するか、`./kaggle-config/` に配置してください。`.env`、`kaggle-config/`、状態ファイルは git 管理外です。
 
 起動:
 

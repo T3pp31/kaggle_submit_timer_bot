@@ -1,6 +1,12 @@
+import argparse
+import json
+import os
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import kaggle_submit_timer_bot as monitor
 
@@ -36,6 +42,10 @@ def make_submission(**overrides):
 
 def tracked_entries(state, competition="comp"):
     return state["competitions"][competition]["submissions"]
+
+
+def first_scope_state(state):
+    return next(iter(state["scopes"].values()))
 
 
 class MonitorTests(unittest.TestCase):
@@ -141,7 +151,7 @@ class MonitorTests(unittest.TestCase):
 
         monitor.process_submissions("comp", [complete], state, make_args(), first_poll, messages.append)
         self.assertEqual(messages, [])
-        self.assertTrue(tracked_entries(state)["59868045"]["skipped_existing"])
+        self.assertIn("59868045", first_scope_state(state)["skipped_existing"])
 
         monitor.process_submissions("comp", [complete], state, make_args(), first_poll + timedelta(minutes=5), messages.append)
         self.assertEqual(messages, [])
@@ -179,6 +189,37 @@ class MonitorTests(unittest.TestCase):
         complete = make_submission(status="COMPLETE", public_score="0.569")
         sent, errors = monitor.process_submissions(
             "comp", [complete], state, make_args(), first_poll + timedelta(minutes=5), messages.append
+        )
+
+        self.assertEqual(sent, 1)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(messages), 1)
+
+
+    def test_existing_backlog_is_suppressed_for_each_new_filter_scope(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        state = {"scopes": {}, "competitions": {}}
+        messages = []
+        complete = make_submission(status="COMPLETE", public_score="0.569")
+
+        monitor.process_submissions("comp", [complete], state, make_args(), first_poll, messages.append)
+        sent, errors = monitor.process_submissions(
+            "comp", [complete], state, make_args(ref="59868045"), first_poll + timedelta(minutes=5), messages.append
+        )
+
+        self.assertEqual(sent, 0)
+        self.assertEqual(errors, [])
+        self.assertEqual(messages, [])
+
+    def test_pending_submission_still_notifies_after_filter_change(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        state = {"scopes": {}, "competitions": {}}
+        messages = []
+
+        monitor.process_submissions("comp", [make_submission(status="PENDING")], state, make_args(), first_poll, messages.append)
+        complete = make_submission(status="COMPLETE", public_score="0.569")
+        sent, errors = monitor.process_submissions(
+            "comp", [complete], state, make_args(ref="59868045"), first_poll + timedelta(minutes=5), messages.append
         )
 
         self.assertEqual(sent, 1)
@@ -258,9 +299,160 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertIn("time from submission to completion detected: 6h 57m 3s", messages[0])
 
+    def test_parse_args_reads_env_configuration(self):
+        env = {
+            "KAGGLE_COMPETITION": "env-comp",
+            "DISCORD_WEBHOOK_URL": "https://discord.example/webhook",
+            "KAGGLE_MONITOR_INTERVAL": "12.5",
+            "KAGGLE_PAGE_SIZE": "33",
+            "KAGGLE_STATE_PATH": "env-state.json",
+            "KAGGLE_SUBMISSION_REF": "123",
+            "KAGGLE_DESCRIPTION": "exact description",
+            "KAGGLE_DESCRIPTION_CONTAINS": "partial",
+            "KAGGLE_NOTIFY_EXISTING": "true",
+            "KAGGLE_NO_ERROR_NOTIFICATIONS": "false",
+            "KAGGLE_ONCE": "yes",
+            "KAGGLE_DRY_RUN": "1",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            args = monitor.parse_args([])
+
+        self.assertEqual(args.competition, "env-comp")
+        self.assertEqual(args.webhook_url, "https://discord.example/webhook")
+        self.assertEqual(args.interval, 12.5)
+        self.assertEqual(args.page_size, 33)
+        self.assertEqual(args.state_path, Path("env-state.json"))
+        self.assertEqual(args.ref, "123")
+        self.assertEqual(args.description, "exact description")
+        self.assertEqual(args.description_contains, "partial")
+        self.assertTrue(args.notify_existing)
+        self.assertFalse(args.no_error_notifications)
+        self.assertTrue(args.once)
+        self.assertTrue(args.dry_run)
+
+    def test_cli_arguments_override_env_configuration(self):
+        env = {"KAGGLE_COMPETITION": "env-comp", "KAGGLE_MONITOR_INTERVAL": "12.5"}
+        with patch.dict(os.environ, env, clear=True):
+            args = monitor.parse_args(["cli-comp", "--interval", "60"])
+
+        self.assertEqual(args.competition, "cli-comp")
+        self.assertEqual(args.interval, 60.0)
+
+    def test_invalid_boolean_env_value_is_rejected(self):
+        with patch.dict(os.environ, {"KAGGLE_ONCE": "sometimes"}, clear=True):
+            with self.assertRaises(ValueError):
+                monitor.parse_args([])
+
     def test_http_webhook_url_is_rejected(self):
         with self.assertRaises(ValueError):
             monitor.post_discord_webhook("http://discord.com/api/webhooks/test", "content")
+
+
+
+    def test_filters_notify_only_matching_submissions(self):
+        cases = [
+            ({"ref": "1"}, make_submission(ref="1", description="other")),
+            ({"description": "exact"}, make_submission(ref="1", description="exact")),
+            ({"description_contains": "part"}, make_submission(ref="1", description="some partial text")),
+        ]
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        for filter_kwargs, matching in cases:
+            with self.subTest(filter_kwargs=filter_kwargs):
+                state = {"scopes": {}, "competitions": {}}
+                messages = []
+                args = make_args(**filter_kwargs)
+                monitor.process_submissions("comp", [], state, args, first_poll, messages.append)
+                matching.status = "COMPLETE"
+                matching.public_score = "0.5"
+                nonmatching = make_submission(ref="2", description="different", status="COMPLETE", public_score="0.6")
+
+                sent, errors = monitor.process_submissions(
+                    "comp", [matching, nonmatching], state, args, first_poll + timedelta(minutes=5), messages.append
+                )
+
+                self.assertEqual(sent, 1)
+                self.assertEqual(errors, [])
+                self.assertEqual(len(messages), 1)
+                self.assertIn("ref: `1`", messages[0])
+
+    def test_long_notification_is_truncated_to_discord_limit(self):
+        submission = make_submission(
+            status="COMPLETE",
+            public_score="0.5",
+            description="long description " * 500,
+            error_description="long error " * 300,
+        )
+
+        message = monitor.build_message("competition-with-a-long-name", submission, 60)
+
+        self.assertLessEqual(len(message), monitor.MAX_DISCORD_CONTENT_LENGTH)
+        self.assertIn("**Submission complete**", message)
+        self.assertIn("public score: 0.5", message)
+
+    def test_state_save_load_roundtrip_and_quarantine(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "state.json"
+            state = {"scopes": {"scope": {"initialized": True}}, "competitions": {"comp": {"submissions": {"1": {"notified": True}}}}}
+            monitor.save_state(path, state)
+            self.assertEqual(monitor.load_state(path), state)
+
+            path.write_text("not json", encoding="utf-8")
+            self.assertEqual(monitor.load_state(path), {"scopes": {}, "competitions": {}})
+            self.assertTrue(path.with_suffix(".json.broken").exists())
+
+            path.write_text("[]", encoding="utf-8")
+            self.assertEqual(monitor.load_state(path), {"scopes": {}, "competitions": {}})
+
+    def test_load_environment_reads_dotenv_from_working_directory(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            Path(tmpdir, ".env").write_text("KAGGLE_COMPETITION=dotenv-comp\nKAGGLE_DRY_RUN=true\n", encoding="utf-8")
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(tmpdir)
+                with patch.dict(os.environ, {}, clear=True):
+                    monitor.load_environment()
+                    self.assertEqual(os.environ.get("KAGGLE_COMPETITION"), "dotenv-comp")
+                    self.assertEqual(os.environ.get("KAGGLE_DRY_RUN"), "true")
+            finally:
+                os.chdir(old_cwd)
+
+    def test_positive_float_rejects_nan_and_infinity(self):
+        for value in ("nan", "inf", "-inf"):
+            with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
+                monitor.positive_float(value)
+
+    def test_webhook_disallows_mentions_and_posts_json(self):
+        response = Mock()
+        response.status = 204
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=None)
+        with patch("urllib.request.urlopen", return_value=response) as urlopen:
+            monitor.post_discord_webhook("https://discord.example/webhook", "hello @everyone")
+
+        request = urlopen.call_args.args[0]
+        payload = json.loads(request.data.decode("utf-8"))
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(payload["content"], "hello @everyone")
+        self.assertEqual(payload["allowed_mentions"], {"parse": []})
+
+    def test_zero_score_from_api_is_preserved(self):
+        row = SimpleNamespace(
+            ref=1,
+            date="2026-12-14T13:02:57Z",
+            description="desc",
+            status="COMPLETE",
+            public_score=0.0,
+            private_score=None,
+            file_name="submission.csv",
+            url="",
+            error_description=None,
+        )
+
+        converted = monitor.submission_from_api(row)
+
+        self.assertEqual(converted.public_score, "0.0")
+        self.assertEqual(converted.private_score, "")
+        self.assertEqual(converted.submitted_at.tzinfo, timezone.utc)
 
     def test_submission_from_api_converts_kaggle_object(self):
         row = SimpleNamespace(
