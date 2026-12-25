@@ -12,7 +12,7 @@ import time
 import urllib.error
 import urllib.request
 from urllib.parse import urlparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable
@@ -360,10 +360,11 @@ def process_submissions(
         if is_new:
             entry["terminal_on_first_seen"] = terminal_now
             entry["started_eligible"] = (
-                args.notify_started
-                and not initializing
+                not initializing
                 and submission.status not in {"COMPLETE", "ERROR"}
             )
+            if entry["started_eligible"]:
+                entry["started_status"] = submission.status
         entry.update({
             "first_seen": isoformat(first_seen),
             "last_seen": isoformat(now),
@@ -371,9 +372,18 @@ def process_submissions(
             "ref": submission.ref,
         })
 
-        if args.notify_started and entry.get("started_eligible") and not entry.get("started_notified"):
+        if (
+            args.notify_started
+            and entry.get("started_eligible")
+            and not entry.get("started_notified")
+            and not entry.get("notified")
+        ):
+            started_submission = submission
+            started_status = entry.get("started_status")
+            if isinstance(started_status, str) and started_status and started_status != submission.status:
+                started_submission = replace(submission, status=started_status)
             try:
-                notifier(build_started_message(competition, submission))
+                notifier(build_started_message(competition, started_submission))
             except Exception as exc:
                 errors.append(f"{key} started: {type(exc).__name__}: {exc}")
             else:

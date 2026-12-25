@@ -242,6 +242,124 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(len(messages), 1)
         self.assertIn("**Submission started**", messages[0])
 
+    def test_initial_backlog_started_notification_stays_disabled_with_notify_existing(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        state = {"scopes": {}, "competitions": {}}
+        messages = []
+        args = make_args(notify_existing=True)
+        backlog = [
+            make_submission(ref="1", status="PENDING"),
+            make_submission(ref="2", status="PENDING"),
+        ]
+
+        sent, errors = monitor.process_submissions("comp", backlog, state, args, first_poll, messages.append)
+
+        self.assertEqual(sent, 0)
+        self.assertEqual(errors, [])
+        self.assertEqual(messages, [])
+
+    def test_pending_submission_sends_started_then_completion_once(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        state = {"scopes": {}, "competitions": {}}
+        messages = []
+        args = make_args()
+
+        monitor.process_submissions("comp", [], state, args, first_poll, messages.append)
+        pending = make_submission(status="PENDING")
+        monitor.process_submissions("comp", [pending], state, args, first_poll + timedelta(minutes=5), messages.append)
+        complete = make_submission(status="COMPLETE", public_score="0.569")
+        sent, errors = monitor.process_submissions("comp", [complete], state, args, first_poll + timedelta(minutes=10), messages.append)
+
+        self.assertEqual(sent, 1)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(messages), 2)
+        self.assertIn("**Submission started**", messages[0])
+        self.assertIn("**Submission complete**", messages[1])
+        self.assertNotIn("**Submission started**", messages[1])
+
+    def test_started_notification_does_not_repeat_after_state_reload(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        state = {"scopes": {}, "competitions": {}}
+        messages = []
+        args = make_args()
+
+        monitor.process_submissions("comp", [], state, args, first_poll, messages.append)
+        pending = make_submission(status="PENDING")
+        monitor.process_submissions("comp", [pending], state, args, first_poll + timedelta(minutes=5), messages.append)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "state.json"
+            monitor.save_state(path, state)
+            loaded_state = monitor.load_state(path)
+            sent, errors = monitor.process_submissions(
+                "comp", [pending], loaded_state, args, first_poll + timedelta(minutes=10), messages.append
+            )
+
+        self.assertEqual(sent, 0)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(messages), 1)
+
+    def test_failed_started_retry_before_completion_uses_first_seen_status(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        state = {"scopes": {}, "competitions": {}}
+        messages = []
+        args = make_args()
+        pending = make_submission(status="PENDING")
+
+        monitor.process_submissions("comp", [], state, args, first_poll, messages.append)
+
+        def failing_notifier(content):
+            raise RuntimeError("rate limited")
+
+        monitor.process_submissions("comp", [pending], state, args, first_poll + timedelta(minutes=5), failing_notifier)
+        complete = make_submission(status="COMPLETE", public_score="0.569")
+        sent, errors = monitor.process_submissions(
+            "comp", [complete], state, args, first_poll + timedelta(minutes=10), messages.append
+        )
+
+        self.assertEqual(sent, 2)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(messages), 2)
+        self.assertIn("**Submission started**", messages[0])
+        self.assertIn("status: `PENDING`", messages[0])
+        self.assertIn("**Submission complete**", messages[1])
+
+    def test_started_retry_stops_after_completion_notification(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        state = {"scopes": {}, "competitions": {}}
+        messages = []
+        args = make_args()
+        pending = make_submission(status="PENDING")
+
+        monitor.process_submissions("comp", [], state, args, first_poll, messages.append)
+
+        def failing_notifier(content):
+            raise RuntimeError("rate limited")
+
+        monitor.process_submissions("comp", [pending], state, args, first_poll + timedelta(minutes=5), failing_notifier)
+        complete = make_submission(status="COMPLETE", public_score="0.569")
+
+        def fail_only_started(content):
+            if "**Submission started**" in content:
+                raise RuntimeError("rate limited")
+            messages.append(content)
+
+        sent, errors = monitor.process_submissions(
+            "comp", [complete], state, args, first_poll + timedelta(minutes=10), fail_only_started
+        )
+        self.assertEqual(sent, 1)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(len(messages), 1)
+        self.assertIn("**Submission complete**", messages[0])
+
+        sent, errors = monitor.process_submissions(
+            "comp", [complete], state, args, first_poll + timedelta(minutes=15), messages.append
+        )
+
+        self.assertEqual(sent, 0)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(messages), 1)
+
     def test_notify_started_disabled_does_not_send_started_notification(self):
         first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
         state = {"scopes": {}, "competitions": {}}
