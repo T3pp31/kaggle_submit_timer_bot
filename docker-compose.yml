@@ -13,7 +13,7 @@ services:
     command:
       - --state-path
       - ${KAGGLE_STATE_PATH:-/app/state/.kaggle_submit_timer_bot_state.json}
-    restart: unless-stopped
+    restart: on-failure
 
 volumes:
   bot_state:
