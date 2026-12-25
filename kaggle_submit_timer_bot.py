@@ -246,6 +246,8 @@ def process_submissions(
 
         if entry.get("notified"):
             continue
+        detected_at = parse_datetime(entry.get("completion_detected_at")) or now
+        entry["completion_detected_at"] = isoformat(detected_at)
         if entry.get("skipped_existing") and not args.notify_existing:
             continue
         if initializing and is_new and not args.notify_existing:
@@ -254,7 +256,7 @@ def process_submissions(
             continue
 
         started_at = submission.submitted_at or first_seen
-        elapsed = (now - started_at).total_seconds()
+        elapsed = (detected_at - started_at).total_seconds()
         try:
             notifier(build_message(competition, submission, elapsed))
         except Exception as exc:
@@ -262,7 +264,6 @@ def process_submissions(
             continue
         entry["notified"] = True
         entry.pop("skipped_existing", None)
-        entry["completion_detected_at"] = isoformat(now)
         sent += 1
     state["initialized"] = True
     return sent, errors

@@ -148,6 +148,7 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(sent, 1)
         self.assertEqual(errors, [])
         self.assertEqual(len(messages), 1)
+        self.assertIn("time from submission to completion detected: 6h 57m 3s", messages[0])
 
     def test_failed_notification_does_not_block_or_duplicate_successes(self):
         now = datetime(2026, 12, 14, 22, 0, tzinfo=timezone.utc)
@@ -175,6 +176,26 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(sent, 0)
         self.assertEqual(len(errors), 1)
         self.assertEqual(len(delivered), 1)
+
+    def test_retry_uses_first_score_detection_time(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        retry_poll = first_poll + timedelta(minutes=10)
+        state = {"submissions": {}, "initialized": True}
+        submission = make_submission(status="COMPLETE", public_score="0.569")
+        messages = []
+
+        def failing_notifier(content):
+            raise RuntimeError("rate limited")
+
+        sent, errors = monitor.process_submissions("comp", [submission], state, make_args(), first_poll, failing_notifier)
+        self.assertEqual(sent, 0)
+        self.assertEqual(len(errors), 1)
+
+        sent, errors = monitor.process_submissions("comp", [submission], state, make_args(), retry_poll, messages.append)
+
+        self.assertEqual(sent, 1)
+        self.assertEqual(errors, [])
+        self.assertIn("time from submission to completion detected: 6h 57m 3s", messages[0])
 
     def test_http_webhook_url_is_rejected(self):
         with self.assertRaises(ValueError):
