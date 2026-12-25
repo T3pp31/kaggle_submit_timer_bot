@@ -313,12 +313,13 @@ def process_submissions(
         if key in skipped_existing and not args.notify_existing:
             continue
         was_terminal_backlog = entry.get("terminal_on_first_seen", terminal_now)
-        if initializing and was_terminal_backlog and not args.notify_existing:
+        if initializing and was_terminal_backlog and not entry.get("notification_attempted") and not args.notify_existing:
             skipped_existing[key] = isoformat(now)
             continue
 
         started_at = submission.submitted_at or first_seen
         elapsed = (detected_at - started_at).total_seconds()
+        entry["notification_attempted"] = True
         try:
             notifier(build_message(competition, submission, elapsed))
         except Exception as exc:

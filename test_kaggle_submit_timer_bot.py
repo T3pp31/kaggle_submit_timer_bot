@@ -226,6 +226,34 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(len(messages), 1)
 
+
+    def test_failed_completion_notification_retries_after_filter_change(self):
+        first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        state = {"scopes": {}, "competitions": {}}
+        messages = []
+        broad_args = make_args()
+        narrow_args = make_args(ref="59868045")
+
+        monitor.process_submissions("comp", [], state, broad_args, first_poll, messages.append)
+        complete = make_submission(status="COMPLETE", public_score="0.569")
+
+        def failing_notifier(content):
+            raise RuntimeError("rate limited")
+
+        sent, errors = monitor.process_submissions(
+            "comp", [complete], state, broad_args, first_poll + timedelta(minutes=5), failing_notifier
+        )
+        self.assertEqual(sent, 0)
+        self.assertEqual(len(errors), 1)
+
+        sent, errors = monitor.process_submissions(
+            "comp", [complete], state, narrow_args, first_poll + timedelta(minutes=10), messages.append
+        )
+
+        self.assertEqual(sent, 1)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(messages), 1)
+
     def test_filter_roundtrip_does_not_duplicate_notification(self):
         first_poll = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
         state = {"scopes": {}, "competitions": {}}
